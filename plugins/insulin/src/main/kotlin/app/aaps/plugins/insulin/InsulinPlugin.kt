@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.*
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -105,8 +106,10 @@ class InsulinPlugin @Inject constructor(
         get()= preferences.get(DoubleNonKey.ApprovedConcentration)
     private val targetConcentration: Double
         get()= preferences.get(DoubleNonKey.NewConcentration)
+    private val isU100
+        get() = currentConcentration == DEFAULTCONCENTRATION && targetConcentration == DEFAULTCONCENTRATION
     private val concentrationConfirmed: Boolean
-        get()= preferences.get(LongNonKey.LastInsulinChange) < preferences.get(LongNonKey.LastInsulinConfirmation)
+        get()= (preferences.get(LongNonKey.LastInsulinChange) < preferences.get(LongNonKey.LastInsulinConfirmation)) || isU100
     val MAX_INSULIN = T.days(7).msecs()
     private val recentUpdate: Boolean
         get()=preferences.get(LongNonKey.LastInsulinChange) > System.currentTimeMillis() - T.mins(15).msecs()
@@ -121,10 +124,11 @@ class InsulinPlugin @Inject constructor(
         loadSettings()
         disposable += rxBus
             .toObservable(EventTherapyEventChange::class.java)
+            .debounce(2, TimeUnit.SECONDS)
             .observeOn(aapsSchedulers.main)
             .subscribe({ swapAdapter() }, fabricPrivacy::logException)
         swapAdapter()
-        if (!config.isEngineeringMode()) { // Concentration not allowed without engineering mode
+        if (!config.enableInsulinConcentration() && !config.isEngineeringMode()) { // Concentration not allowed without engineering mode
             preferences.put(DoubleNonKey.NewConcentration, DEFAULTCONCENTRATION)
         }
     }
@@ -143,10 +147,9 @@ class InsulinPlugin @Inject constructor(
                 persistenceLayer.getTherapyEventDataFromTime(now - MAX_INSULIN, false)
             }
             list.filter { te -> te.type == TE.Type.INSULIN_CHANGE }
-                .maxByOrNull { it.timestamp } // On prend le plus récent pour être sûr
-                ?.let {
-                    preferences.put(LongNonKey.LastInsulinChange, it.timestamp)
-                }
+                .maxByOrNull { it.timestamp }
+                ?.let { preferences.put(LongNonKey.LastInsulinChange, it.timestamp) }
+
             val showOnUpdateRequest = (currentConcentration != targetConcentration) && recentUpdate
             if (!concentrationConfirmed || showOnUpdateRequest) {
                 uiInteraction.runInsulinConfirmation()
